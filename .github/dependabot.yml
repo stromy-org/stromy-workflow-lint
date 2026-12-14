@@ -1,0 +1,17 @@
+# Fleet-standard Dependabot config (ORG-PLAN-855 U1): one monthly grouped PR for the
+# action pins, a cooldown, `rebase-strategy: disabled`, a PR limit.
+# scripts/audit-update-coverage.py in stromy-org checks every property below.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 3
+    rebase-strategy: "disabled"
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
