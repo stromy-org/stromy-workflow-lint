@@ -1,5 +1,5 @@
 # Suite contract for stromy-workflow-lint (arbiter R1): the structural render-delta
-# controls CI runs as `python tests/test_delta.py` (unittest, 7 cases observed).
+# controls CI runs as `python tests/test_delta.py` (unittest, 11 cases observed).
 # tests/test_negative.py is a script of negative controls against the built action
 # (it needs the action's installed tools), run by the same workflow; it has no
 # countable test cases and is not part of this floor.
@@ -12,4 +12,4 @@ suites:
     paths: ["tests/test_delta.py"]
     source_inputs: ["render_delta.py", "lint/**", "tests/**", "fixtures/**"]
     required: true
-    minimum_executed: 7
+    minimum_executed: 11
