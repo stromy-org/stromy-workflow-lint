@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Run pinned offline workflow analyzers with exact, expiring finding holds."""
+"""Run pinned offline workflow analyzers with exact finding holds.
+
+A hold is valid while its finding matches the exact held source, diagnostic, count and
+tool versions. Its `expires` is a REVIEW date: once it has passed the hold is reported
+in `reviews_due` and annotated, and the verdict does not change. The clock reminds;
+only a change to the held code, or a decision that removes the hold, turns the lint red.
+"""
 from __future__ import annotations
 
 import argparse
@@ -224,7 +230,7 @@ def z_finding(root, item, *, legacy=None):
     return finding
 
 
-def admitted_channel_finding(root, item, policy_root):
+def admitted_channel_finding(root, item, policy_root, *, mismatch=None):
     """Recognize only zizmor's finding on the protected private CI channel.
 
     The caller opts in from the pinned private reusable workflow. Public bundle
@@ -273,11 +279,19 @@ def admitted_channel_finding(root, item, policy_root):
 
         edge = {'source': ref.repository, 'kind': ref.kind, 'ref': ref.ref, 'action_path': ref.path,
                 'consumer': os.environ.get('GITHUB_REPOSITORY')}
-        return rollout_lanes.canary_channel_edge(edge, root=Path(policy_root),
-                                                 canary_sha=os.environ.get('CI_CANARY_SHA'))
+        checked = os.environ.get('CI_CANARY_SHA', '')
+        policy_root = Path(policy_root)
+        if rollout_lanes.canary_channel_edge(edge, root=policy_root, canary_sha=checked):
+            return True
+        if mismatch is not None and re.fullmatch(r'[0-9a-f]{40}', checked):
+            recorded = rollout_lanes.record_current_sha(policy_root, ref.repository)
+            if recorded and recorded != checked and rollout_lanes.canary_channel_edge(
+                    edge, root=policy_root, canary_sha=recorded):
+                mismatch.append((checked, recorded))
+        return False
     if not is_channel_call(ref.repository, ref.kind, ref.path, ref.ref):
         return False
-    if not channel_admission(policy_root):
+    if not channel_admission(policy_root, ref.repository):
         raise ValueError('private CI channel admission unavailable')
     return True
 
@@ -344,9 +358,13 @@ def match(findings, baseline, *, now=None, aliases=None):
                 or any(not isinstance(hold[key], str) or not hold[key].strip() for key in ('owner', 'reason', 'backlog_ref'))
                 or '*' in str(finding['path']) or '*' in str(finding['rule'])):
             raise ValueError('lint hold is not a scoped finding')
+        # The review date is validated as written, never as a fuse: a date that has passed
+        # is a reminder (reviews_due), because a verdict that flips with the calendar reddens
+        # an unchanged repository and holds every unrelated merge in it. The 31-day bound
+        # can only refuse a hand edit; the passage of time moves a date nearer, never past it.
         expires = datetime.fromisoformat(hold['expires'])
-        if expires.tzinfo is None or expires <= now or expires > now.replace(microsecond=0) + timedelta(days=31):
-            raise ValueError('lint hold expired or exceeds 31 days')
+        if expires.tzinfo is None or expires > now.replace(microsecond=0) + timedelta(days=31):
+            raise ValueError('lint hold review date has no timezone or exceeds 31 days')
         key = digest(finding)
         if key in expected:
             raise ValueError('duplicate lint hold')
@@ -362,6 +380,19 @@ def match(findings, baseline, *, now=None, aliases=None):
         else:
             new += 1
     return {'new': new, 'stale': sum(remaining.values()), 'held': held}, remaining
+
+
+def reviews_due(baseline, *, now=None):
+    """Holds whose review date has passed, oldest first. A reminder, never a verdict.
+
+    Call it on a baseline `match()` has validated. The review lane
+    (scripts/lint_hold_renewal.py) routes these to their owner; this checker only names them."""
+    now = now or datetime.now(UTC)
+    due = [{'tool': hold['finding']['tool'], 'rule': hold['finding']['rule'], 'path': hold['finding']['path'],
+            'severity': hold['finding']['severity'], 'backlog_ref': hold['backlog_ref'],
+            'review_by': hold['expires']}
+           for hold in baseline['holds'] if datetime.fromisoformat(hold['expires']) <= now]
+    return sorted(due, key=lambda row: (datetime.fromisoformat(row['review_by']), row['path'], row['rule']))
 
 
 def alias_collisions(findings, baseline, aliases):
@@ -440,6 +471,7 @@ def main(argv=None):
     parser.add_argument('--report', type=Path)
     parser.add_argument('--channel-policy-root', type=Path,
                         help='trusted live control-plane records for the private ci-stable callable')
+    parser.add_argument('--refusal-output', type=Path, help='private callable refusal artifact')
     parser.add_argument('--source-sha', help='require the lint root to match this reviewed commit')
     parser.add_argument('--rekey-baseline', action='store_true',
                         help='rewrite holds keyed by a legacy form (step position, ref-bearing fragment), then assess')
@@ -482,13 +514,20 @@ def main(argv=None):
         aliases = {}
         admitted = 0
         retained = []
+        mismatches = []
+        other_findings = []
         for item in z_items:
             finding = z_finding(args.root, item, legacy=aliases)
+            mismatch = []
             if args.channel_policy_root and admitted_channel_finding(
-                    args.root, item, args.channel_policy_root):
+                    args.root, item, args.channel_policy_root, mismatch=mismatch if args.refusal_output else None):
                 admitted += 1
             else:
                 retained.append(finding)
+                if mismatch:
+                    mismatches.extend(mismatch)
+                else:
+                    other_findings.append(finding)
         findings = ([a_finding(args.root, item, legacy=aliases) for item in a_items]
                     + retained)
         if args.channel_policy_root:
@@ -521,6 +560,27 @@ def main(argv=None):
             write_atomic(baseline, data)
         counts = assess(findings, data, aliases=aliases)
         result.update(status='FINDING' if counts['new'] or counts['stale'] else 'PASS', findings=findings, counts=counts, files=len(files))
+        result['reviews_due'] = reviews_due(data)
+        for row in result['reviews_due'][:20]:
+            print('::warning file=%s::Accepted lint finding %s %s is past its review date (%s, %s). '
+                  'The held code is unchanged, so this run is not affected.'
+                  % (row['path'], row['tool'], row['rule'], row['review_by'][:10], row['backlog_ref']))
+        if (result['status'] == 'FINDING' and args.refusal_output and len(set(mismatches)) == 1
+                and not args.prune_stale and not args.rekey_baseline):
+            # The same baseline must pass with only the SHA-refused findings removed.
+            others = findings[:len(a_items)] + other_findings
+            remaining = assess(others, data, aliases=aliases)
+            if remaining['new'] == remaining['stale'] == 0:
+                checked, recorded = mismatches[0]
+                evidence = {'schema': 1, 'check': 'workflow_lint.admitted_channel_finding',
+                            'repo': os.environ['GITHUB_REPOSITORY'], 'code_sha': os.environ['GITHUB_SHA'],
+                            'run': int(os.environ['GITHUB_RUN_ID']), 'attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+                            'job': os.environ.get('SUITE_EVIDENCE_JOB') or 'checks',
+                            'checked_sha': checked, 'recorded_sha': recorded}
+                with args.refusal_output.open('x') as handle:
+                    json.dump(evidence, handle)
+                with open(os.environ['GITHUB_OUTPUT'], 'a') as outputs:
+                    print(f'refusal={args.refusal_output}', file=outputs)
         if result['status'] == 'FINDING':
             print('Lint findings changed; review the exact holds and native source.')
             for finding in findings:

@@ -18,9 +18,10 @@ from yaml.events import AliasEvent
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 CI_INPUTS: tuple[str, ...] = ()
-ROOT_REPO = "stromy-org/stromy-org"
+# Spelled here because this file is published alone; test_shared_ci_home compares it.
+ROOT_REPOS = ("stromy-org/stromy-org", "stromy-org/shared-ci")
 ROOT_USE = re.compile(
-    r"^stromy-org/stromy-org/\.github/(workflows|actions)/([A-Za-z0-9_.\-/]+)@([a-zA-Z0-9_.-]+)$"
+    r"^(?:" + "|".join(map(re.escape, ROOT_REPOS)) + r")/\.github/(workflows|actions)/([A-Za-z0-9_.\-/]+)@([a-zA-Z0-9_.-]+)$"
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 REF = re.compile(r"ci-canary|ci-v[1-9][0-9]*")
@@ -123,7 +124,7 @@ def root_ref(node: object, kind: str, sha: str, target: str) -> tuple[ScalarNode
         return None
     match = ROOT_USE.fullmatch(node.value)
     if not match:
-        if node.value.startswith(ROOT_REPO + "/.github/"):
+        if node.value.startswith(tuple(repo + "/.github/" for repo in ROOT_REPOS)):
             raise Drift("first-party reference has an unsupported path or ref")
         return None
     route, path, ref = match.groups()
@@ -216,7 +217,7 @@ def compare(reference: Path, candidate: Path, track: str, sha: str,
         action = name.startswith(".github/actions/") and name.endswith(("/action.yml", "/action.yaml"))
         if (name == ".copier-answers.yml" or
                 ((workflow or action) and
-                 (source != actual or ROOT_REPO + "/.github/" in source))):
+                 (source != actual or any(repo + "/.github/" in source for repo in ROOT_REPOS)))):
             expected, count = expected_yaml(source, name, track, sha, target)
             allowed += count
         if actual != expected:
