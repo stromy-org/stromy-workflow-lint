@@ -16,7 +16,7 @@ finding baseline:
 
 The action returns 0 when findings match valid holds, 1 when findings changed,
 and 3 when collection or a required input was unavailable. The baseline is
-never supplied or changed by this repository. The action takes no token input.
+never supplied or changed by this repository. The lint action takes no token input.
 
 After a successful check, `checker_dir` and `tools_dir` expose the same pinned
 checker and offline analyzers for additional rendered roots in that job. A
@@ -32,6 +32,21 @@ permits only first-party root ref substitutions (calls to `stromy-org/stromy-org
 answer provenance values; every other file, script, permission, secret map and
 third-party action must remain identical. Its JSON always reports live channel
 admission as `NOT-RUN`; the private control-plane policy must check that gate.
+
+## Changelog order
+
+`changelog-order/` is a second action for repositories whose release job takes the first
+version heading of `CHANGELOG.md`. On a pull request that changes the file, it fails when
+the newest version is not the first version heading, or when a version the pull request
+adds is not above every released tag. `## Unreleased` is ignored. It reads the merge base
+and the tags of the calling repository with the job's own token (`contents: read`) and
+exits 3 when it cannot read them. Run it as a step right after the checkout:
+
+```yaml
+- name: Changelog order
+  if: github.event_name == 'pull_request'
+  uses: stromy-org/stromy-workflow-lint/changelog-order@<full-commit-sha>
+```
 
 `lint/workflow-lint-bundle.json` records the canonical source commit and SHA-256
 of each copied file. The generating source and release process are governed by
