@@ -1,0 +1,20 @@
+name: Template changelog order
+description: Fail a pull request whose new CHANGELOG.md version would not be released
+inputs:
+  path:
+    description: The changelog, relative to the workspace
+    required: false
+    default: CHANGELOG.md
+  token:
+    description: Read token for the caller's own tags and merge base (contents read)
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Judge the version headings this pull request adds
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CHANGELOG_PATH: ${{ inputs.path }}
+      run: python3 "$GITHUB_ACTION_PATH/changelog_order.py" "$CHANGELOG_PATH"
